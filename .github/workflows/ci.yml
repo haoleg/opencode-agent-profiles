@@ -1,0 +1,66 @@
+# Runs on every pull request and every push to main.
+# The integration test (test/integration/live.sh) needs a running OpenCode with real model
+# providers, so it stays a local check (see README) and is only syntax-checked here.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  unit:
+    name: Unit tests (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24, 26]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Server part loads
+        run: node --input-type=module -e 'const m = await import("./src/index.ts"); if (m.default.id !== "agent-profiles") process.exit(1)'
+      - name: Unit tests
+        run: npm test
+
+  package:
+    name: Package contents and privacy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: The package contains exactly the declared files
+        run: |
+          expected="$(printf '%s\n' LICENSE README.md package.json \
+            src/contracts.ts src/editor-keys.ts src/editor-state.ts src/editor.tsx \
+            src/index.ts src/profiles.mjs src/tui-contracts.ts src/tui.tsx | sort)"
+          actual="$(npm pack --dry-run --json | node -e '
+            let text = ""
+            process.stdin.on("data", (chunk) => (text += chunk)).on("end", () => {
+              for (const file of JSON.parse(text)[0].files) console.log(file.path)
+            })' | sort)"
+          diff <(printf '%s\n' "$expected") <(printf '%s\n' "$actual") && echo "package contents OK"
+      - name: No personal paths and no non-English text
+        # The detector is checked first: \p{Cyrillic} matches only in a UTF-8 locale (grep enables
+        # PCRE2_UTF only there), and a grep that fails to run must fail the step instead of passing it.
+        run: |
+          printf '\321\202\320\265\321\201\321\202\n' | LC_ALL=C.UTF-8 grep -qP '\p{Cyrillic}' \
+            || { echo "grep cannot detect Cyrillic text in this environment"; exit 1; }
+          code=0
+          LC_ALL=C.UTF-8 grep -rnP '\p{Cyrillic}|/U[s]ers/' --exclude-dir=.git --exclude-dir=node_modules . || code=$?
+          case "$code" in
+            1) echo "privacy check OK" ;;
+            0) echo "Personal paths or non-English text found — see the lines above"; exit 1 ;;
+            *) echo "The privacy check itself failed (grep exit code $code)"; exit 1 ;;
+          esac
+      - name: Shell scripts parse
+        # bash -n reads one script; the arguments after it are the script's parameters
+        run: bash -n test/run-all.sh && bash -n test/integration/live.sh

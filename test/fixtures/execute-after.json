@@ -1,0 +1,35 @@
+{
+  "tool": "shell",
+  "info": "<cut>",
+  "codemode": false,
+  "sessionID": "session-fixture-1",
+  "agent": "build",
+  "messageID": "message-fixture-2",
+  "id": "call-fixture-3",
+  "input": {
+    "command": "<cut>"
+  },
+  "status": "completed",
+  "result": {
+    "output": {
+      "exitCode": 3,
+      "wallTimeSeconds": 0.015,
+      "output": "<cut>"
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "<cut>"
+      },
+      {
+        "type": "text",
+        "text": "<cut>"
+      }
+    ],
+    "metadata": {
+      "status": "completed",
+      "truncated": false,
+      "exit": 3
+    }
+  }
+}

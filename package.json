@@ -1,0 +1,12 @@
+{
+  "name": "opencode-agent-profiles",
+  "version": "1.0.0",
+  "description": "Switchable per-agent model profiles with automatic reasoning escalation for OpenCode",
+  "license": "PolyForm-Noncommercial-1.0.0",
+  "type": "module",
+  "keywords": ["opencode-plugin", "opencode", "agent", "profiles", "models"],
+  "repository": { "type": "git", "url": "git+https://github.com/haoleg/opencode-agent-profiles.git" },
+  "exports": { ".": "./src/index.ts", "./tui": "./src/tui.tsx" },
+  "files": ["src"],
+  "scripts": { "test": "node --test test/*.test.mjs" }
+}
