@@ -64,3 +64,26 @@ jobs:
       - name: Shell scripts parse
         # bash -n reads one script; the arguments after it are the script's parameters
         run: bash -n test/run-all.sh && bash -n test/integration/live.sh
+
+  version:
+    name: Version is raised
+    # Every merged pull request becomes a release, so it has to bring a version above the latest tag.
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the tags are needed to compare with the latest release
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: The version in package.json is higher than the latest release tag
+        run: |
+          version="v$(node -p 'require("./package.json").version')"
+          latest="$(git tag --list 'v*' --sort=-v:refname | head -1)"
+          [ -n "$latest" ] || latest="v0.0.0"
+          if [ "$version" = "$latest" ] || ! printf '%s\n%s\n' "$latest" "$version" | sort -V -c 2>/dev/null; then
+            echo "::error title=Version not raised::package.json has $version, the latest release is $latest; raise the version"
+            exit 1
+          fi
+          echo "version $version is above $latest"

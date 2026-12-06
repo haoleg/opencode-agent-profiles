@@ -119,7 +119,7 @@ GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and on ev
 
 ### Releases
 
-`version` in `package.json` is the single source of truth. A release is a git tag `v<version>` on `main`: bump the version, commit, then `git tag v1.1.0 && git push origin v1.1.0`. The Release workflow (`.github/workflows/release.yml`) checks that the tag matches the version, runs the unit tests and publishes a [GitHub Release](https://github.com/haoleg/opencode-agent-profiles/releases) with generated notes.
+`version` in `package.json` is the single source of truth. Every pull request to `main` must raise it above the latest release — CI rejects the pull request otherwise. When such a pull request is merged, the Release workflow (`.github/workflows/release.yml`) tags the merge commit `v<version>` and publishes a [GitHub Release](https://github.com/haoleg/opencode-agent-profiles/releases) with generated notes. Pushing a `v<version>` tag by hand runs the same job and refreshes the notes of that release.
 
 ## Troubleshooting
 
