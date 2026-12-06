@@ -29,4 +29,12 @@ jobs:
       - name: GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-release-notes --verify-tag
+          GH_REPO: ${{ github.repository }}
+        # The first line of the error goes into an annotation: the step log is not public.
+        run: |
+          if ! output="$(gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-release-notes 2>&1)"; then
+            echo "::error title=gh release create failed::$(printf '%s' "$output" | head -1)"
+            printf '%s\n' "$output"
+            exit 1
+          fi
+          printf '%s\n' "$output"
