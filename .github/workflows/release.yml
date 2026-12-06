@@ -29,12 +29,16 @@ jobs:
       - name: GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        # The first line of the error goes into an annotation: the step log is not public.
+        # REST API through curl, not gh: the flag set of the preinstalled gh is not guaranteed.
+        # On failure the response goes into an annotation: the step log is not public.
         run: |
-          if ! output="$(gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --generate-release-notes 2>&1)"; then
-            echo "::error title=gh release create failed::$(printf '%s' "$output" | head -1)"
-            printf '%s\n' "$output"
-            exit 1
-          fi
-          printf '%s\n' "$output"
+          response="$(curl -sS --fail-with-body -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/releases" \
+            -d "{\"tag_name\":\"$GITHUB_REF_NAME\",\"name\":\"$GITHUB_REF_NAME\",\"generate_release_notes\":true}")" || {
+              echo "::error title=Release request failed::$(printf '%s' "$response" | head -1 | cut -c1-400)"
+              exit 1
+            }
+          echo "Release: $(printf '%s' "$response" | node -e 'let text = ""; process.stdin.on("data", (chunk) => (text += chunk)).on("end", () => console.log(JSON.parse(text).html_url))')"
