@@ -21,6 +21,12 @@ The command pins the plugin to the commit installed at that time; `opencode plug
 opencode plugin add 'git+https://github.com/haoleg/opencode-agent-profiles.git#main'
 ```
 
+A released version can be pinned by its tag; run the command again with another tag to switch versions:
+
+```sh
+opencode plugin add 'git+https://github.com/haoleg/opencode-agent-profiles.git#v1.0.0'
+```
+
 Developing from a checkout: add the repository directory to `plugins` in `opencode.json`.
 
 Right after the install there are no profiles yet: create the profiles file (next section) or use the editor — `Profiles: editor…` in the palette.
@@ -110,6 +116,10 @@ There is no build step: OpenCode loads the TypeScript sources directly. The test
 ### Continuous integration
 
 GitHub Actions (`.github/workflows/ci.yml`) runs on every pull request and on every push to `main`: the unit tests on Node 22, 24 and 26, a load check of the server part, a syntax check of the shell scripts, and checks that the package contains exactly the declared files and that no personal paths or non-English text slipped in. The integration test needs a running OpenCode with real model providers, so it is not part of CI.
+
+### Releases
+
+`version` in `package.json` is the single source of truth. A release is a git tag `v<version>` on `main`: bump the version, commit, then `git tag v1.1.0 && git push origin v1.1.0`. The Release workflow (`.github/workflows/release.yml`) checks that the tag matches the version, runs the unit tests and publishes a [GitHub Release](https://github.com/haoleg/opencode-agent-profiles/releases) with generated notes.
 
 ## Troubleshooting
 
