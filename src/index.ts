@@ -3,11 +3,12 @@
 // The profiles live in profiles.json in the plugin data directory (see dataDir in profiles.mjs): it is written by the editor (tui.tsx/editor.tsx) or by hand.
 // A profile is applied to the agents by a transform; switching goes through the /profile-* commands
 // or the profile.json marker file. Without an active profile the plugin is passive.
-// The TUI creates top-level sessions with an explicit model (its current selection), which overrides the agent
-// registry: the prompt admission hook aligns such a session with the profile (switchModel), and the catalog
-// default follows the default agent's profile row, so the TUI footer shows the profile's model for new chats.
+// The TUI creates top-level sessions with the catalog default as an explicit model (a new chat), which
+// overrides the agent registry: the prompt admission hook switches such a session to the profile's row
+// (switchModel), and the catalog default follows the default agent's profile row, so the TUI footer shows
+// the profile's model for new chats. A model the user chose explicitly is left alone: the choice wins.
 // Escalation is a per-session state; the experimental.model.resolve hook changes only the variant.
-// An explicit model change by the user (Cmd+P, /models) resets the profile.
+// An explicit model change by the user (Cmd+P, /models) resets the profile — any model, the profile's own included.
 // Agents defined by files (the global agents/ and agent/ directories, see AGENT_DIRS) are created by opencode.config.agent — later
 // than the profile transform, and it only complements the file's fields. So such an agent is created here, with the profile's model.
 // Agents that are neither in the registry nor in a file (project .opencode/agents, JSON) are created by opencode.config.agent without
@@ -27,6 +28,7 @@ import {
   isPromptEvent,
   parseServerEvent,
   parseShellAfter,
+  toModelRef,
   type PluginContext,
 } from "./contracts.ts"
 import {
@@ -34,6 +36,7 @@ import {
   configDir,
   dataDir,
   ensureDataDir,
+  isDefaultChoice,
   loadProfiles,
   readActiveKey,
   sameModel,
@@ -64,6 +67,10 @@ const profiles = (): Record<string, Profile> =>
 // with the catalog default when the config sets no `model`, so new chats start on the profile's model.
 const DEFAULT_AGENT = "build"
 
+// The plugin's own switchModel publishes the same session.model.selected as a manual change; the event is
+// consumed within this window after the switch, later it can only be the user's.
+const OWN_SWITCH_WINDOW_MS = 5000
+
 type Escalation = {
   agent: string
   profileKey: string
@@ -89,6 +96,7 @@ export default {
     const agentOf = new Map<string, string>() // sessionID -> agent
     const busy = new Set<string>() // sessionID -> a turn is running: a primary model resolve has happened and the terminal event has not come yet
     const unseen = new Set<string>() // profile agents that were not in the registry at the transform — the model.resolve hook applies their model
+    const ownSwitch = new Map<string, number>() // sessionID → when the plugin itself switched the model (the alignment), to tell it from a manual change
 
     const marker = (text: string) => `${PREFIX} ${text}`
     // A marker in the chat — best effort: its failure must not interfere with the escalation and the profile switching.
@@ -241,10 +249,11 @@ export default {
       if (filename === "profiles.json") background(reloadProfiles(), "re-reading profiles.json")
     })
 
-    // A client (the TUI creates top-level sessions with its current selection — the catalog default — as an
-    // explicit model) overrides the agent registry: an explicit session model wins over the agent's model.
-    // Align the session with the profile at prompt admission, before the turn's model resolves: switchModel
-    // also updates the record the TUI footer displays, and can change the provider (the resolve hook cannot).
+    // A client that creates a session without a chosen model (the TUI passes the catalog default for a new
+    // chat) would run it on that model, not on the agent's profile row. Align such a session at prompt
+    // admission, before the turn's model resolves: switchModel also updates the record the TUI footer
+    // displays, and can change the provider. A model the user chose explicitly is not the catalog default —
+    // it is left alone: the choice wins over the profile.
     const alignSession = async (sessionID: string): Promise<void> => {
       const key = activeKey
       if (!key) return
@@ -252,13 +261,24 @@ export default {
         log("warn", `Could not read session ${sessionID}: ${errorMessage(error)}`)
         return undefined
       })
-      if (!session || session.parentID || !session.agent) return // sub-agent sessions take the registry models
+      // sub-agent sessions and sessions without a model take the registry models
+      if (!session || session.parentID || !session.agent || !session.model) return
       const row = profiles()[key]?.agents[session.agent]
       if (!row || sameModel(session.model, row)) return
+      const catalogDefault = await ctx.model
+        .default()
+        .then(toModelRef)
+        .catch((error: unknown) => {
+          log("warn", `Could not read the catalog default model: ${errorMessage(error)}`)
+          return null
+        })
+      if (!isDefaultChoice(session.model, catalogDefault)) return
       const { 0: providerID, 1: id } = splitRef(row.model)
+      ownSwitch.set(sessionID, Date.now())
       await ctx.session
         .switchModel({ sessionID, model: { providerID, id, ...(row.variant ? { variant: row.variant } : {}) } })
         .catch((error: unknown) => {
+          ownSwitch.delete(sessionID) // no switch — the next session.model.selected of this session is the user's
           log("warn", `Could not align session ${sessionID} to ${providerID}/${id}: ${errorMessage(error)}`)
         })
     }
@@ -291,16 +311,6 @@ export default {
           if (event.model.providerID === providerID) {
             event.model = { providerID, id, ...(row.variant ? { variant: row.variant } : {}) }
           }
-        }
-      }
-      // A registry agent whose session carries a foreign model — a client created the session with an explicit
-      // selection: the same alignment as the prompt hook, as the first-turn safety net for its race; the
-      // provider limit is the same. A manual model change would have disabled the profile before this point.
-      if (!state && event.agent && !unseen.has(event.agent)) {
-        const row = profiles()[key]?.agents[event.agent]
-        if (row && !sameModel(event.model, row) && event.model.providerID === splitRef(row.model)[0]) {
-          const { 0: providerID, 1: id } = splitRef(row.model)
-          event.model = { providerID, id, ...(row.variant ? { variant: row.variant } : {}) }
         }
       }
       if (!state) return
@@ -350,7 +360,9 @@ export default {
         background(escalate(sessionID, `shell: ${streak} consecutive non-zero exits`, false), "escalation")
     })
 
-    // The user explicitly changed the model (Cmd+P, /models): the profile no longer applies.
+    // The user explicitly changed the model (Cmd+P, /models): the profile no longer applies — any model,
+    // the profile's own one included: the choice is the user's. The alignment of the prompt hook publishes
+    // the same event; it is told by the mark it leaves and does not disable the profile.
     // The event is published only by Session.switchModel (API, TUI, CLI --model); creating a session and agent.reload() do not publish it.
     const onModelSelected = async (sessionID: string) => {
       if (!activeKey) return
@@ -360,12 +372,9 @@ export default {
         return undefined
       })
       if (session?.parentID) return // a sub-agent's child session: the model was assigned to it by the plugin, not by the user
-      // A switch TO the profile's model — the plugin's own alignment (prompt admission), or the user picking
-      // exactly the profile's model — is not a manual override: the profile stays.
-      if (session?.agent) {
-        const row = profiles()[activeKey]?.agents[session.agent]
-        if (row && sameModel(session.model, row)) return
-      }
+      const ownAt = ownSwitch.get(sessionID)
+      ownSwitch.delete(sessionID)
+      if (ownAt !== undefined && Date.now() - ownAt <= OWN_SWITCH_WINDOW_MS) return
       await setProfile(sessionID, null, "model changed manually")
     }
 
@@ -398,6 +407,7 @@ export default {
             escalated.delete(sessionID)
             failStreak.delete(sessionID)
             agentOf.delete(sessionID)
+            ownSwitch.delete(sessionID)
             break
         }
       }

@@ -12,8 +12,10 @@
 # Part  1e: an explicit model change of a session resets the profile and deletes the marker.
 # Part  1f (no LLM, private standalone server): a failed turn → session.execution.failed →
 #         escalation (the provider is behind a proxy to a dead port).
-# Part  1g (no LLM, private standalone server): a session created with an explicit model (as the TUI
-#         creates them) is aligned to the profile's model at prompt admission; the marker stays.
+# Part  1g (no LLM, private standalone server): a new chat on the catalog default — what the TUI passes
+#         when the user chose nothing — is switched to the agent's profile row; the marker stays.
+# Part  1h (no LLM, private standalone server): a model chosen explicitly is not replaced by the profile.
+# Part  1i (no LLM, background service): a model switched by hand to the profile's own one resets the profile.
 # Part  2  (LLM, private standalone server; opt-in: AGENT_PROFILES_TEST_LLM=1): the general agent
 #         escalates after two failed shell calls in a row and returns to the base model.
 # Asserts are named after the contract: [RUNTIME] [API] [EVENT] [HOOK] [FS] [BEHAVIOR].
@@ -120,12 +122,26 @@ def main() -> None:
             sys.exit("! the model catalog (/api/model) is empty")
         print("%s/%s" % (m["providerID"], m["id"]))
         print(json.dumps({"model": {"providerID": m["providerID"], "id": m["id"]}}))
-    elif cmd == "pick-foreign":  # args[0]=provider/id#variant to avoid → the first enabled model whose provider/id differs
-        avoid = (args[0].split("#", 1)[0] if args else "").strip()
-        m = next((m for m in data(sys.stdin.read()) if m.get("enabled", True) and "%s/%s" % (m["providerID"], m["id"]) != avoid), None)
+    elif cmd == "pick-foreign":  # args=provider/id[#variant] to avoid → the first enabled model whose provider/id differs from all of them
+        avoid = {arg.split("#", 1)[0] for arg in args if arg}
+        m = next((m for m in data(sys.stdin.read()) if m.get("enabled", True) and "%s/%s" % (m["providerID"], m["id"]) not in avoid), None)
         if not m:
-            sys.exit("! the catalog has no model besides " + avoid)
+            sys.exit("! the catalog has no model besides " + " ".join(sorted(avoid)))
         print("%s/%s" % (m["providerID"], m["id"]))
+    elif cmd == "default-ref":  # → provider/id of the catalog default (GET /api/model/default); "!" — there is none
+        m = data(sys.stdin.read()) or {}
+        if not m.get("providerID") or not m.get("id"):
+            sys.exit("! the catalog has no default model")
+        print("%s/%s" % (m["providerID"], m["id"]))
+    elif cmd == "ref-body":  # args[0]=provider/id[#variant] → the JSON of {"model": {...}} for POST /api/session and POST /api/session/{id}/model
+        provider, _, rest = args[0].partition("/")
+        model_id, _, variant = rest.partition("#")
+        print(json.dumps({"model": {"providerID": provider, "id": model_id, **({"variant": variant} if variant else {})}}))
+    elif cmd == "session-body":  # args[0]=title args[1]=agent args[2]=provider/id[#variant] → the JSON body of POST /api/session
+        provider, _, rest = args[2].partition("/")
+        model_id, _, variant = rest.partition("#")
+        print(json.dumps({"title": args[0], "agent": args[1],
+                          "model": {"providerID": provider, "id": model_id, **({"variant": variant} if variant else {})}}))
     elif cmd == "add-profile":  # args=src dst base-key: dst = src + the profile ap-selftest-profile (general is a copy of the general row of base-key)
         with open(args[0], encoding="utf-8") as f:
             p = json.load(f)
@@ -177,6 +193,8 @@ expect() { # $1=assert $2=agent $3=provider/id#variant (empty — no model); we 
 }
 session_model() { api get "/api/session/$1" | j model 2>&1; }   # → provider/id#variant | "" | "!bad response"
 session_model_is() { [ "$(session_model "$1")" = "$2" ]; }
+default_model() { api get /api/model/default | j default-ref 2>&1; }   # → provider/id | "!…"
+default_is() { [ "$(default_model)" = "$1" ]; }
 profile_commands() { api get /api/command | j commands 2>&1; }
 commands_are() { [ "$(profile_commands)" = "$1" ]; }
 has_command() { case " $(api get /api/command | j commands 2>/dev/null) " in *" $1 "*) return 0 ;; esac; return 1; }
@@ -338,28 +356,62 @@ if grep -a -q 'Escalation build to level 1: → .*\[execution.failed\]' "$LOG"; 
 else fail_log "[EVENT] session.execution.failed → the build escalation to level 1" "no 'Escalation build to level 1: → … [execution.failed]' line in stderr" "$LOG"; fi
 collect_sessions "$LOG"
 
-# ---- Part 1g: a session created with an explicit model is aligned to the profile ----
-echo "== Part 1g: the explicit model of a new session is aligned to the profile (private server, no LLM: a dead proxy) =="
+# ---- Part 1g: a new chat on the catalog default is switched to the profile row ----
+echo "== Part 1g: a new chat on the catalog default is switched to the agent's profile row (private server, no LLM: a dead proxy) =="
 set_marker "$K1"
-FOREIGN="$(api get /api/model | j pick-foreign "$(exp "$K1" build)" 2>&1)"   # the first catalog model that differs from the build row
+E_GEN="$(exp "$K1" general)"
+expect "[API] ctx.agent.reload: the marker → $K1, general = $E_GEN" general "$E_GEN"
+E_BUILD="$(exp "$K1" build)"
+DEF="${E_BUILD%%#*}"   # the catalog default follows the build row: provider/id without the variant
+if wait_for 5 default_is "$DEF"; then pass "[API] ctx.model.transform: the catalog default is the $K1 build row — $DEF"
+else fail "[API] ctx.model.transform: the catalog default is the $K1 build row — $DEF" "the default: '$(default_model)'"; fi
+# The TUI passes the catalog default to a new chat of any agent; here it is the general agent, so the switch is visible
+standalone 120 align env AGENT_PROFILES_ACTIVE=$K1 HTTPS_PROXY="$DEAD" https_proxy="$DEAD" NO_PROXY=127.0.0.1,localhost \
+    opencode run --standalone --print-logs --title "$TAG-align" --agent general --model "$DEF" OK || echo "  (run returned $? — the turn fell, as intended)"
+LOG="$T/align/run.err"
+SID3="$(api get "/api/session?search=$TAG-align" | j sessions "$TAG-align" 2>/dev/null | head -1)"
+[ -n "$SID3" ] && SIDS+=("$SID3")
+if [ -n "$SID3" ] && wait_for 5 session_model_is "$SID3" "$E_GEN"; then
+  pass "[BEHAVIOR] prompt admission: a new chat on the catalog default $DEF → the general profile row $E_GEN"
+else
+  fail_log "[BEHAVIOR] prompt admission: a new chat on the catalog default $DEF → the general profile row $E_GEN" \
+    "the session '${SID3:-not found}' → $(show "${SID3:+$(session_model "$SID3")}")" "$LOG"
+fi
+if marker_is "$K1"; then pass "[EVENT] the alignment's own session.model.selected does not disable the profile — the marker stays $K1"
+else fail "[EVENT] the alignment's own session.model.selected does not disable the profile — the marker stays $K1" "the marker: '$(marker_key)'"; fi
+
+# ---- Part 1h: a model chosen explicitly is left alone ----
+echo "== Part 1h: a model chosen explicitly is not replaced by the profile (private server, no LLM: a dead proxy) =="
+FOREIGN="$(api get /api/model | j pick-foreign "$DEF" "$E_GEN" 2>&1)"   # the first catalog model that is neither the default nor the general row
 if [ -n "$FOREIGN" ] && [ "${FOREIGN:0:1}" != "!" ]; then
-  standalone 120 align env AGENT_PROFILES_ACTIVE=$K1 HTTPS_PROXY="$DEAD" https_proxy="$DEAD" NO_PROXY=127.0.0.1,localhost \
-      opencode run --standalone --print-logs --title "$TAG-align" --agent build --model "$FOREIGN" OK || echo "  (run returned $? — the turn fell, as intended)"
-  LOG="$T/align/run.err"
-  SID3="$(api get "/api/session?search=$TAG-align" | j sessions "$TAG-align" 2>/dev/null | head -1)"
-  [ -n "$SID3" ] && SIDS+=("$SID3")
-  E="$(exp "$K1" build)"
-  if [ -n "$SID3" ] && wait_for 5 session_model_is "$SID3" "$E"; then
-    pass "[BEHAVIOR] prompt admission: the session's explicit model $FOREIGN → the profile's $E"
+  standalone 120 explicit env AGENT_PROFILES_ACTIVE=$K1 HTTPS_PROXY="$DEAD" https_proxy="$DEAD" NO_PROXY=127.0.0.1,localhost \
+      opencode run --standalone --print-logs --title "$TAG-explicit" --agent general --model "$FOREIGN" OK || echo "  (run returned $? — the turn fell, as intended)"
+  LOG="$T/explicit/run.err"
+  SID4="$(api get "/api/session?search=$TAG-explicit" | j sessions "$TAG-explicit" 2>/dev/null | head -1)"
+  [ -n "$SID4" ] && SIDS+=("$SID4")
+  if [ -n "$SID4" ] && wait_for 5 session_model_is "$SID4" "$FOREIGN"; then
+    pass "[BEHAVIOR] prompt admission: the chosen model $FOREIGN stays — the profile does not replace it"
   else
-    fail_log "[BEHAVIOR] prompt admission: the session's explicit model $FOREIGN → the profile's $E" \
-      "the session '${SID3:-not found}' → $(show "${SID3:+$(session_model "$SID3")}")" "$LOG"
+    fail_log "[BEHAVIOR] prompt admission: the chosen model $FOREIGN stays — the profile does not replace it" \
+      "the session '${SID4:-not found}' → $(show "${SID4:+$(session_model "$SID4")}")" "$LOG"
   fi
 else
-  fail "[API] a catalog model other than the $K1 build row" "pick-foreign: $FOREIGN"
+  fail "[API] a catalog model other than $DEF and $E_GEN" "pick-foreign: $FOREIGN"
 fi
-if marker_is "$K1"; then pass "[EVENT] the alignment's session.model.selected does not disable the profile — the marker stays $K1"
-else fail "[EVENT] the alignment's session.model.selected does not disable the profile — the marker stays $K1" "the marker: '$(marker_key)'"; fi
+if marker_is "$K1"; then pass "[EVENT] a chosen model publishes no session.model.selected — the marker stays $K1"
+else fail "[EVENT] a chosen model publishes no session.model.selected — the marker stays $K1" "the marker: '$(marker_key)'"; fi
+
+# ---- Part 1i: a manual switch to the profile's own model resets the profile ----
+echo "== Part 1i: a model switched by hand to the profile's own one resets the profile (background service, no LLM) =="
+SID5="$(api post /api/session "$(j session-body "$TAG-reset" general "$DEF")" | j session-id 2>/dev/null)"
+[ -n "$SID5" ] && SIDS+=("$SID5")
+if [ -n "$SID5" ]; then pass "[API] POST /api/session — a general session on $DEF"
+else fail "[API] POST /api/session — a general session on $DEF" "code $?"; fi
+if api post "/api/session/$SID5/model" "$(j ref-body "$E_GEN")" >/dev/null; then pass "[API] POST /api/session/{id}/model — by hand to the profile's own model $E_GEN"
+else fail "[API] POST /api/session/{id}/model — by hand to the profile's own model $E_GEN" "code $?"; fi
+expect "[EVENT] session.model.selected → the profile is reset, general has no model" general ""
+if wait_for 5 marker_gone; then pass "[EVENT] session.model.selected → the marker profile.json is deleted"
+else fail "[EVENT] session.model.selected → the marker profile.json is deleted" "the file remains: '$(marker_key)'"; fi
 
 # ---- Part 2: escalation (LLM) ----
 if [ "${AGENT_PROFILES_TEST_LLM:-0}" = "1" ]; then
