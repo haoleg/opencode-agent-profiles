@@ -82,6 +82,22 @@ test("isPromptEvent: no sessionID, an empty one or not an object → false", () 
   assert.equal(C.isPromptEvent(null), false)
 })
 
+// toModelRef
+
+test("toModelRef: the model itself, its { data } envelope, and with a variant", () => {
+  const info = { providerID: "p", id: "m", name: "M" }
+  assert.deepEqual(C.toModelRef(info), { providerID: "p", id: "m" })
+  assert.deepEqual(C.toModelRef({ location: { directory: "/project" }, data: info }), { providerID: "p", id: "m" })
+  assert.deepEqual(C.toModelRef({ ...info, variant: "high" }), { providerID: "p", id: "m", variant: "high" })
+})
+
+test("toModelRef: no default (null), not an object, or without the ids → null", () => {
+  assert.equal(C.toModelRef(null), null)
+  assert.equal(C.toModelRef("p/m"), null)
+  assert.equal(C.toModelRef({ providerID: "p" }), null)
+  assert.equal(C.toModelRef({ data: null }), null)
+})
+
 // errorMessage
 
 test("errorMessage: an Error, an object with a message, the rest", () => {

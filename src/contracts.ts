@@ -52,7 +52,11 @@ export type ToolAfterEvent = { tool: typeof SHELL_TOOL; sessionID: string; faile
 export type PluginContext = {
   agent: { reload(): Promise<void>; transform(edit: (editor: AgentEditor) => void): Promise<unknown> }
   command: { reload(): Promise<void>; transform(edit: (editor: CommandEditor) => void): Promise<unknown> }
-  model: { reload(): Promise<void>; transform(edit: (editor: ModelEditor) => void): Promise<unknown> }
+  model: {
+    reload(): Promise<void>
+    transform(edit: (editor: ModelEditor) => void): Promise<unknown>
+    default(): Promise<unknown> // the catalog default: the model itself or a { data } envelope; null — none
+  }
   session: {
     get(input: { sessionID: string }): Promise<SessionInfo>
     synthetic(input: { sessionID: string; text: string; resume: boolean }): Promise<unknown>
@@ -112,4 +116,12 @@ export function isModelResolveEvent(value: unknown): value is ModelResolveEvent 
 /** The prompt admission event; only the sessionID is read — the prompt draft itself is not touched. */
 export function isPromptEvent(value: unknown): value is { sessionID: string } {
   return isRecord(value) && isID(value.sessionID)
+}
+
+/** A model reference out of what the server reports for a model: the object itself or its { data } envelope;
+ *  null — not a model (no default, an empty answer). */
+export function toModelRef(value: unknown): ModelRef | null {
+  const info = isRecord(value) && isRecord(value.data) ? value.data : value
+  if (!isRecord(info) || !isID(info.providerID) || !isID(info.id)) return null
+  return { providerID: info.providerID, id: info.id, ...(typeof info.variant === "string" ? { variant: info.variant } : {}) }
 }

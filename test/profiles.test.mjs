@@ -276,6 +276,31 @@ test("sameModel: no reference (null, undefined) — false, whatever the row", ()
   assert.equal(P.sameModel(undefined, profiles["alpha-only"].agents.plan), false)
 })
 
+// isDefaultChoice
+
+test("isDefaultChoice: no model at all is the default choice, whatever the catalog default is", () => {
+  assert.equal(P.isDefaultChoice(null, { providerID: "provider-a", id: "model-large" }), true)
+  assert.equal(P.isDefaultChoice(undefined, undefined), true)
+})
+
+test("isDefaultChoice: the catalog default exactly — \"default\" equals a missing variant", () => {
+  const def = { providerID: "provider-a", id: "model-large" }
+  assert.equal(P.isDefaultChoice({ providerID: "provider-a", id: "model-large" }, def), true)
+  assert.equal(P.isDefaultChoice({ providerID: "provider-a", id: "model-large", variant: "default" }, def), true)
+})
+
+test("isDefaultChoice: another model, another provider or a picked variant — an explicit choice", () => {
+  const def = { providerID: "provider-a", id: "model-large" }
+  assert.equal(P.isDefaultChoice({ providerID: "provider-a", id: "model-small" }, def), false)
+  assert.equal(P.isDefaultChoice({ providerID: "provider-b", id: "model-large" }, def), false)
+  assert.equal(P.isDefaultChoice({ providerID: "provider-a", id: "model-large", variant: "high" }, def), false)
+})
+
+test("isDefaultChoice: the default is not known — a session with a model is an explicit choice", () => {
+  assert.equal(P.isDefaultChoice({ providerID: "provider-a", id: "model-large" }, null), false)
+  assert.equal(P.isDefaultChoice({ providerID: "provider-a", id: "model-large" }, undefined), false)
+})
+
 // catalog: providersOf, modelsOf, variantsOf, shortName, levelsAbove
 
 test("providersOf/modelsOf: disabled ones do not enter, catalog order", () => {

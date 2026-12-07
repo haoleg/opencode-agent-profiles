@@ -84,8 +84,8 @@ Invalid entries are skipped with a warning in the server log; the rest of the fi
 - TUI palette, group `Profiles`: `Profile: <name>` for every profile, `Profile: disable agent-profiles`, `Profiles: editor…`, `Profiles: check TUI`.
 - While a profile is active, the prompt footer and the home footer show a `⚡<key>` indicator.
 - The editor (`Profiles: editor…`) has three screens: the list of profiles, the agents of a profile, and the agent settings (provider, model, reasoning, escalation). It saves to `profiles.json` and can activate a profile, which re-applies it like the commands do.
-- A session created with an explicit model (the TUI passes its current selection — the catalog default — when the config sets no `model`) is aligned with the profile at prompt admission: the session is switched to the profile's model for its agent, and the catalog default follows the profile's `build` row, so new chats start on it. A switch to exactly the profile's model is not a manual override.
-- Changing the model by hand in a top-level session (Cmd+P, `/models`) to anything other than the profile's model disables the active profile — OpenCode then runs with its defaults.
+- A new chat gets the catalog default as its model (the TUI passes it when the config sets no `model`). At prompt admission such a session is switched to the profile's model for its agent, and the catalog default follows the profile's `build` row, so new chats start on it. A model chosen explicitly — before the first prompt or for a `run` — is left alone: the choice wins over the profile.
+- Changing the model by hand in a top-level session (Cmd+P, `/models`) disables the active profile — OpenCode then runs with its defaults; only the plugin's own switch keeps it. Choosing the model the session already runs on changes nothing: OpenCode publishes no event for an unchanged model.
 
 ## Escalation
 

@@ -88,6 +88,19 @@ export function sameModel(ref, row) {
   )
 }
 
+/** Whether a session's model is what a client passes when the user chose nothing: no model at all, or exactly the
+ *  catalog default — a variant on the session means the user picked the reasoning level. `catalogDefault` is the
+ *  default as the server reports it; when it is not known, only an absent model counts. */
+export function isDefaultChoice(model, catalogDefault) {
+  if (!model) return true
+  return (
+    !!catalogDefault &&
+    model.providerID === catalogDefault.providerID &&
+    model.id === catalogDefault.id &&
+    sameVariant(model.variant, catalogDefault.variant)
+  )
+}
+
 // ---- catalog: as it comes from model.list → [{ providerID, id, name, enabled, variants }] ----
 const enabled = (catalog) => catalog.filter((m) => m.enabled !== false)
 export function providersOf(catalog) { // in catalog order
