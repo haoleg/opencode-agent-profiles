@@ -3,6 +3,9 @@
 // The profiles live in profiles.json in the plugin data directory (see dataDir in profiles.mjs): it is written by the editor (tui.tsx/editor.tsx) or by hand.
 // A profile is applied to the agents by a transform; switching goes through the /profile-* commands
 // or the profile.json marker file. Without an active profile the plugin is passive.
+// The TUI creates top-level sessions with an explicit model (its current selection), which overrides the agent
+// registry: the prompt admission hook aligns such a session with the profile (switchModel), and the catalog
+// default follows the default agent's profile row, so the TUI footer shows the profile's model for new chats.
 // Escalation is a per-session state; the experimental.model.resolve hook changes only the variant.
 // An explicit model change by the user (Cmd+P, /models) resets the profile.
 // Agents defined by files (the global agents/ and agent/ directories, see AGENT_DIRS) are created by opencode.config.agent — later
@@ -21,11 +24,22 @@ import {
   SERVER_EVENT_TYPES,
   errorMessage,
   isModelResolveEvent,
+  isPromptEvent,
   parseServerEvent,
   parseShellAfter,
   type PluginContext,
 } from "./contracts.ts"
-import { chainOf, configDir, dataDir, ensureDataDir, loadProfiles, readActiveKey, setActiveKey, splitRef } from "./profiles.mjs"
+import {
+  chainOf,
+  configDir,
+  dataDir,
+  ensureDataDir,
+  loadProfiles,
+  readActiveKey,
+  sameModel,
+  setActiveKey,
+  splitRef,
+} from "./profiles.mjs"
 
 // Plugin data lives outside the package: <config>/opencode/agent-profiles (see dataDir in profiles.mjs).
 const DATA_DIR = dataDir()
@@ -45,6 +59,10 @@ type Row = { model: string; variant?: string; escalate?: string[] } // a profile
 type Profile = { name: string; agents: Record<string, Row> }
 const profiles = (): Record<string, Profile> =>
   loadProfiles(PROFILES_FILE).profiles // the file is small — it is re-read on every action
+
+// The catalog default model follows the default agent's profile row: the TUI creates top-level sessions
+// with the catalog default when the config sets no `model`, so new chats start on the profile's model.
+const DEFAULT_AGENT = "build"
 
 type Escalation = {
   agent: string
@@ -92,6 +110,7 @@ export default {
       activeKey = key
       escalated.clear()
       await ctx.agent.reload()
+      await ctx.model.reload()
       log(
         "info",
         key ? `Profile "${profiles()[key]?.name ?? key}" is active` : "agent-profiles plugin disabled (opencode defaults)",
@@ -171,6 +190,18 @@ export default {
       }
     })
 
+    // The catalog default is what a client without an explicit model picks (the TUI, for new sessions, when the
+    // config sets no `model`): the profile's model of the default agent, so the TUI footer matches the profile
+    // before the first prompt. Not available in this location — OpenCode's default stays.
+    await ctx.model.transform((editor) => {
+      const key = activeKey
+      const row = key ? profiles()[key]?.agents[DEFAULT_AGENT] : undefined
+      if (!row) return
+      const { 0: providerID, 1: id } = splitRef(row.model)
+      if (!editor.get(providerID, id)) return
+      editor.default.set(providerID, id)
+    })
+
     // Commands /profile-<key> and /profile-off.
     await ctx.command.transform((editor) => {
       for (const [key, profile] of Object.entries(profiles())) {
@@ -195,7 +226,10 @@ export default {
       // and after the profile is deleted from the file — removed, although the marker itself did not change.
       const key = readActiveKey(MARKER, loaded.profiles)
       if (key !== activeKey) await applyKey(key)
-      else await ctx.agent.reload() // the same key: applyKey would have returned early, and the profile's content may have been edited
+      else {
+        await ctx.agent.reload() // the same key: applyKey would have returned early, and the profile's content may have been edited
+        await ctx.model.reload()
+      }
       await ctx.command.reload()
     }
     // Background execution: an uncaught error would become an unhandledRejection of the server — we log it.
@@ -205,6 +239,33 @@ export default {
       if (filename === "profile.json")
         background(applyKey(readActiveKey(MARKER, profiles())), "applying the profile marker")
       if (filename === "profiles.json") background(reloadProfiles(), "re-reading profiles.json")
+    })
+
+    // A client (the TUI creates top-level sessions with its current selection — the catalog default — as an
+    // explicit model) overrides the agent registry: an explicit session model wins over the agent's model.
+    // Align the session with the profile at prompt admission, before the turn's model resolves: switchModel
+    // also updates the record the TUI footer displays, and can change the provider (the resolve hook cannot).
+    const alignSession = async (sessionID: string): Promise<void> => {
+      const key = activeKey
+      if (!key) return
+      const session = await ctx.session.get({ sessionID }).catch((error: unknown) => {
+        log("warn", `Could not read session ${sessionID}: ${errorMessage(error)}`)
+        return undefined
+      })
+      if (!session || session.parentID || !session.agent) return // sub-agent sessions take the registry models
+      const row = profiles()[key]?.agents[session.agent]
+      if (!row || sameModel(session.model, row)) return
+      const { 0: providerID, 1: id } = splitRef(row.model)
+      await ctx.session
+        .switchModel({ sessionID, model: { providerID, id, ...(row.variant ? { variant: row.variant } : {}) } })
+        .catch((error: unknown) => {
+          log("warn", `Could not align session ${sessionID} to ${providerID}/${id}: ${errorMessage(error)}`)
+        })
+    }
+
+    await ctx.session.hook("prompt", (raw: unknown) => {
+      if (!isPromptEvent(raw)) return
+      return alignSession(raw.sessionID)
     })
 
     // Escalation: only the variant of the same model. shortcut: an experimental hook, on an API change — fallback to
@@ -230,6 +291,16 @@ export default {
           if (event.model.providerID === providerID) {
             event.model = { providerID, id, ...(row.variant ? { variant: row.variant } : {}) }
           }
+        }
+      }
+      // A registry agent whose session carries a foreign model — a client created the session with an explicit
+      // selection: the same alignment as the prompt hook, as the first-turn safety net for its race; the
+      // provider limit is the same. A manual model change would have disabled the profile before this point.
+      if (!state && event.agent && !unseen.has(event.agent)) {
+        const row = profiles()[key]?.agents[event.agent]
+        if (row && !sameModel(event.model, row) && event.model.providerID === splitRef(row.model)[0]) {
+          const { 0: providerID, 1: id } = splitRef(row.model)
+          event.model = { providerID, id, ...(row.variant ? { variant: row.variant } : {}) }
         }
       }
       if (!state) return
@@ -289,6 +360,12 @@ export default {
         return undefined
       })
       if (session?.parentID) return // a sub-agent's child session: the model was assigned to it by the plugin, not by the user
+      // A switch TO the profile's model — the plugin's own alignment (prompt admission), or the user picking
+      // exactly the profile's model — is not a manual override: the profile stays.
+      if (session?.agent) {
+        const row = profiles()[activeKey]?.agents[session.agent]
+        if (row && sameModel(session.model, row)) return
+      }
       await setProfile(sessionID, null, "model changed manually")
     }
 

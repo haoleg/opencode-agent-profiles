@@ -241,6 +241,41 @@ test("splitRef: without a provider — both parts are empty", () => {
   assert.deepEqual(P.splitRef("/model"), ["", ""])
 })
 
+// sameModel
+
+test("sameModel: the reference equals the row — provider, id and variant", () => {
+  assert.equal(P.sameModel({ providerID: "provider-a", id: "model-large", variant: "high" }, profiles["alpha-only"].agents.plan), true)
+  // a nested model id is compared as a whole: the id itself may contain "/"
+  assert.equal(
+    P.sameModel({ providerID: "provider-b", id: "nested/model-small", variant: "medium" }, profiles["beta-only"].agents.build),
+    true,
+  )
+})
+
+test("sameModel: \"default\" and a missing variant are the same thing", () => {
+  assert.equal(P.sameModel({ providerID: "provider-a", id: "model-large" }, { model: "provider-a/model-large" }), true)
+  assert.equal(
+    P.sameModel({ providerID: "provider-a", id: "model-large", variant: "default" }, { model: "provider-a/model-large" }),
+    true,
+  )
+})
+
+test("sameModel: another variant, another model or another provider — false", () => {
+  assert.equal(P.sameModel({ providerID: "provider-a", id: "model-large", variant: "low" }, profiles["alpha-only"].agents.plan), false)
+  assert.equal(P.sameModel({ providerID: "provider-a", id: "model-small", variant: "high" }, profiles["alpha-only"].agents.plan), false)
+  assert.equal(P.sameModel({ providerID: "provider-b", id: "model-large", variant: "high" }, profiles["alpha-only"].agents.plan), false)
+  // the id of a nested model under a wrong provider
+  assert.equal(
+    P.sameModel({ providerID: "provider-a", id: "nested/model-small", variant: "medium" }, profiles["beta-only"].agents.build),
+    false,
+  )
+})
+
+test("sameModel: no reference (null, undefined) — false, whatever the row", () => {
+  assert.equal(P.sameModel(null, profiles["alpha-only"].agents.plan), false)
+  assert.equal(P.sameModel(undefined, profiles["alpha-only"].agents.plan), false)
+})
+
 // catalog: providersOf, modelsOf, variantsOf, shortName, levelsAbove
 
 test("providersOf/modelsOf: disabled ones do not enter, catalog order", () => {

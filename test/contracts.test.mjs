@@ -66,6 +66,22 @@ test("isModelResolveEvent: takes the same object; an unknown kind or a broken mo
   assert.equal(C.isModelResolveEvent({ ...event, agent: undefined }), true)
 })
 
+// isPromptEvent
+
+test("isPromptEvent: a prompt admission event — the sessionID is enough, the draft fields are not checked", () => {
+  // the shape of a real event (OpenCode v2.4.5): only the sessionID is read by the plugin
+  const event = { sessionID: "ses_1", messageID: "msg_1", prompt: { text: "hi", files: [] }, delivery: "steer" }
+  assert.equal(C.isPromptEvent(event), true)
+  assert.equal(C.isPromptEvent({ sessionID: "ses_1" }), true)
+})
+
+test("isPromptEvent: no sessionID, an empty one or not an object → false", () => {
+  assert.equal(C.isPromptEvent({ prompt: { text: "hi" }, delivery: "steer" }), false)
+  assert.equal(C.isPromptEvent({ sessionID: "" }), false)
+  assert.equal(C.isPromptEvent("ses_1"), false)
+  assert.equal(C.isPromptEvent(null), false)
+})
+
 // errorMessage
 
 test("errorMessage: an Error, an object with a message, the rest", () => {
