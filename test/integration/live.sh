@@ -12,6 +12,8 @@
 # Part  1e: an explicit model change of a session resets the profile and deletes the marker.
 # Part  1f (no LLM, private standalone server): a failed turn → session.execution.failed →
 #         escalation (the provider is behind a proxy to a dead port).
+# Part  1g (no LLM, private standalone server): a session created with an explicit model (as the TUI
+#         creates them) is aligned to the profile's model at prompt admission; the marker stays.
 # Part  2  (LLM, private standalone server; opt-in: AGENT_PROFILES_TEST_LLM=1): the general agent
 #         escalates after two failed shell calls in a row and returns to the base model.
 # Asserts are named after the contract: [RUNTIME] [API] [EVENT] [HOOK] [FS] [BEHAVIOR].
@@ -118,6 +120,12 @@ def main() -> None:
             sys.exit("! the model catalog (/api/model) is empty")
         print("%s/%s" % (m["providerID"], m["id"]))
         print(json.dumps({"model": {"providerID": m["providerID"], "id": m["id"]}}))
+    elif cmd == "pick-foreign":  # args[0]=provider/id#variant to avoid → the first enabled model whose provider/id differs
+        avoid = (args[0].split("#", 1)[0] if args else "").strip()
+        m = next((m for m in data(sys.stdin.read()) if m.get("enabled", True) and "%s/%s" % (m["providerID"], m["id"]) != avoid), None)
+        if not m:
+            sys.exit("! the catalog has no model besides " + avoid)
+        print("%s/%s" % (m["providerID"], m["id"]))
     elif cmd == "add-profile":  # args=src dst base-key: dst = src + the profile ap-selftest-profile (general is a copy of the general row of base-key)
         with open(args[0], encoding="utf-8") as f:
             p = json.load(f)
@@ -167,6 +175,8 @@ expect() { # $1=assert $2=agent $3=provider/id#variant (empty — no model); we 
   if wait_for 5 model_is "$2" "$3"; then pass "$1"
   else got="$(agent_model "$2")"; fail "$1" "agent $2 → $(show "$got"), expected $(show "$3")"; fi
 }
+session_model() { api get "/api/session/$1" | j model 2>&1; }   # → provider/id#variant | "" | "!bad response"
+session_model_is() { [ "$(session_model "$1")" = "$2" ]; }
 profile_commands() { api get /api/command | j commands 2>&1; }
 commands_are() { [ "$(profile_commands)" = "$1" ]; }
 has_command() { case " $(api get /api/command | j commands 2>/dev/null) " in *" $1 "*) return 0 ;; esac; return 1; }
@@ -327,6 +337,29 @@ else fail_log "[RUNTIME] the standalone server: the plugin applied AGENT_PROFILE
 if grep -a -q 'Escalation build to level 1: → .*\[execution.failed\]' "$LOG"; then pass "[EVENT] session.execution.failed → the build escalation to level 1"
 else fail_log "[EVENT] session.execution.failed → the build escalation to level 1" "no 'Escalation build to level 1: → … [execution.failed]' line in stderr" "$LOG"; fi
 collect_sessions "$LOG"
+
+# ---- Part 1g: a session created with an explicit model is aligned to the profile ----
+echo "== Part 1g: the explicit model of a new session is aligned to the profile (private server, no LLM: a dead proxy) =="
+set_marker "$K1"
+FOREIGN="$(api get /api/model | j pick-foreign "$(exp "$K1" build)" 2>&1)"   # the first catalog model that differs from the build row
+if [ -n "$FOREIGN" ] && [ "${FOREIGN:0:1}" != "!" ]; then
+  standalone 120 align env AGENT_PROFILES_ACTIVE=$K1 HTTPS_PROXY="$DEAD" https_proxy="$DEAD" NO_PROXY=127.0.0.1,localhost \
+      opencode run --standalone --print-logs --title "$TAG-align" --agent build --model "$FOREIGN" OK || echo "  (run returned $? — the turn fell, as intended)"
+  LOG="$T/align/run.err"
+  SID3="$(api get "/api/session?search=$TAG-align" | j sessions "$TAG-align" 2>/dev/null | head -1)"
+  [ -n "$SID3" ] && SIDS+=("$SID3")
+  E="$(exp "$K1" build)"
+  if [ -n "$SID3" ] && wait_for 5 session_model_is "$SID3" "$E"; then
+    pass "[BEHAVIOR] prompt admission: the session's explicit model $FOREIGN → the profile's $E"
+  else
+    fail_log "[BEHAVIOR] prompt admission: the session's explicit model $FOREIGN → the profile's $E" \
+      "the session '${SID3:-not found}' → $(show "${SID3:+$(session_model "$SID3")}")" "$LOG"
+  fi
+else
+  fail "[API] a catalog model other than the $K1 build row" "pick-foreign: $FOREIGN"
+fi
+if marker_is "$K1"; then pass "[EVENT] the alignment's session.model.selected does not disable the profile — the marker stays $K1"
+else fail "[EVENT] the alignment's session.model.selected does not disable the profile — the marker stays $K1" "the marker: '$(marker_key)'"; fi
 
 # ---- Part 2: escalation (LLM) ----
 if [ "${AGENT_PROFILES_TEST_LLM:-0}" = "1" ]; then

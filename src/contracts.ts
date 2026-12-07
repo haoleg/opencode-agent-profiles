@@ -6,7 +6,7 @@
 // ---- model references ----
 export type ModelRef = { providerID: string; id: string; variant?: string }
 // The part of Session.Info the plugin reads.
-export type SessionInfo = { id: string; parentID?: string }
+export type SessionInfo = { id: string; parentID?: string; agent?: string | null; model?: ModelRef | null }
 
 // ---- editors (the arguments of ctx.agent.transform / ctx.command.transform) ----
 export type AgentPatch = { model?: ModelRef } // the agent's fields the plugin assigns
@@ -17,6 +17,14 @@ export type AgentEditor = {
 export type CommandInput = { sessionID: string }
 export type CommandSpec = { name: string; description: string; execute(input: CommandInput): Promise<void> }
 export type CommandEditor = { add(command: CommandSpec): void }
+
+// ---- ctx.model.transform ----
+export type ModelListed = { providerID: string; id: string }
+export type ModelEditor = {
+  list(providerID?: string): readonly ModelListed[]
+  get(providerID: string, id: string): ModelListed | undefined
+  readonly default: { set(providerID: string, id: string): void }
+}
 
 // ---- hooks ----
 export const MODEL_RESOLVE_KINDS = ["primary", "compaction", "generate", "title"] as const
@@ -44,10 +52,15 @@ export type ToolAfterEvent = { tool: typeof SHELL_TOOL; sessionID: string; faile
 export type PluginContext = {
   agent: { reload(): Promise<void>; transform(edit: (editor: AgentEditor) => void): Promise<unknown> }
   command: { reload(): Promise<void>; transform(edit: (editor: CommandEditor) => void): Promise<unknown> }
+  model: { reload(): Promise<void>; transform(edit: (editor: ModelEditor) => void): Promise<unknown> }
   session: {
     get(input: { sessionID: string }): Promise<SessionInfo>
     synthetic(input: { sessionID: string; text: string; resume: boolean }): Promise<unknown>
-    hook(name: "experimental.model.resolve", handler: (event: unknown) => void): Promise<unknown>
+    switchModel(input: { sessionID: string; model: ModelRef }): Promise<void>
+    hook(
+      name: "prompt" | "experimental.model.resolve",
+      handler: (event: unknown) => void | Promise<void>,
+    ): Promise<unknown>
   }
   tool: { hook(name: "execute.after", handler: (event: unknown) => void): Promise<unknown> }
   event: { subscribe(input: { signal: AbortSignal; types: readonly string[] }): AsyncIterable<unknown> }
@@ -94,4 +107,9 @@ export function isModelResolveEvent(value: unknown): value is ModelResolveEvent 
     typeof model.id === "string" &&
     (model.variant === undefined || typeof model.variant === "string")
   )
+}
+
+/** The prompt admission event; only the sessionID is read — the prompt draft itself is not touched. */
+export function isPromptEvent(value: unknown): value is { sessionID: string } {
+  return isRecord(value) && isID(value.sessionID)
 }

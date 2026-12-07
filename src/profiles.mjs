@@ -74,6 +74,20 @@ export function splitRef(ref) {
   return i <= 0 ? ["", ""] : [ref.slice(0, i), ref.slice(i + 1)]
 }
 
+/** "default" and a missing variant are the same thing. */
+const sameVariant = (a, b) => (a && a !== "default" ? a : undefined) === (b && b !== "default" ? b : undefined)
+
+/** Whether a session's (or a turn's) model reference is exactly the profile row's model.
+ *  `ref` is a ModelRef as OpenCode reports it ({ providerID, id, variant? }); `row` is a profiles.json row. */
+export function sameModel(ref, row) {
+  return (
+    !!ref &&
+    ref.providerID === splitRef(row.model)[0] &&
+    ref.id === splitRef(row.model)[1] &&
+    sameVariant(ref.variant, row.variant)
+  )
+}
+
 // ---- catalog: as it comes from model.list → [{ providerID, id, name, enabled, variants }] ----
 const enabled = (catalog) => catalog.filter((m) => m.enabled !== false)
 export function providersOf(catalog) { // in catalog order
